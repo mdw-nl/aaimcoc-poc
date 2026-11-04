@@ -3,7 +3,7 @@ name = "aaimcoc"
 version = "0.1.0"
 description = "AAIMCOC federated HRD classifier: preprocessing pipeline, vantage6 algorithm and integration tests"
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.13,<3.14"
 dependencies = [
     "aaimcoc-pipeline",
     "v6-aaimcoc",
