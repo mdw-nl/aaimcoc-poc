@@ -77,18 +77,26 @@ def connect(args: argparse.Namespace) -> Client:
     return client
 
 
+def list_collaborations(client: Client) -> list[dict]:
+    """Every collaboration the user may see, falling back to their organisation's own."""
+    try:
+        return client.collaboration.list(scope="global", per_page=100)["data"]
+    except Exception:
+        return client.collaboration.list(per_page=100)["data"]
+
+
 def main() -> int:
     """Create the central task, wait, print metrics and write the weights."""
     args = parse_args()
     client = connect(args)
     aggregator = args.aggregator or args.orgs[0]
 
-    collaborations = {c["name"]: c["id"] for c in client.collaboration.list()["data"]}
+    collaborations = {c["name"]: c["id"] for c in list_collaborations(client)}
     if args.collaboration not in collaborations:
         raise SystemExit(
             f"collaboration {args.collaboration!r} not found; have {sorted(collaborations)}"
         )
-    organizations = {o["name"]: o["id"] for o in client.organization.list()["data"]}
+    organizations = {o["name"]: o["id"] for o in client.organization.list(per_page=100)["data"]}
     unknown = [org for org in [aggregator, *args.orgs] if org not in organizations]
     if unknown:
         raise SystemExit(f"organisations {unknown} not found; have {sorted(organizations)}")
