@@ -1,0 +1,120 @@
+name: Build and publish algorithm image
+
+# Builds algorithm/Dockerfile on every pull request as a smoke check and pushes it to GHCR
+# only from main or from a version tag. The job summary prints the image digest, because
+# node allowlists pin algorithm images by digest (grimoire ADR 0003).
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "algorithm/**"
+      - ".github/workflows/build-algorithm-image.yml"
+  push:
+    branches: [main]
+    paths:
+      - "algorithm/**"
+      - ".github/workflows/build-algorithm-image.yml"
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}/v6-aaimcoc
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+
+    steps:
+      - name: Check out repository
+        # https://github.com/actions/checkout/releases/tag/v6.0.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Decide whether to publish and which tags to use
+        id: meta
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          publish=false
+          tags="$IMAGE:sha-${SHA::12}"
+          if [ "$REF" = "refs/heads/main" ]; then
+            publish=true
+            tags="$tags,$IMAGE:latest"
+          elif [[ "$REF" == refs/tags/v* ]]; then
+            version="${REF_NAME#v}"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+              echo "Tag $REF_NAME is not a version tag" >&2
+              exit 1
+            fi
+            publish=true
+            tags="$tags,$IMAGE:$version"
+          fi
+          {
+            echo "publish=$publish"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        # https://github.com/docker/setup-buildx-action/releases/tag/v4.0.0
+        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd
+
+      - name: Log in to GHCR
+        if: steps.meta.outputs.publish == 'true'
+        # https://github.com/docker/login-action/releases/tag/v4.1.0
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build (and push from main or a version tag)
+        id: build
+        # https://github.com/docker/build-push-action/releases/tag/v7.1.0
+        uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f
+        with:
+          context: algorithm
+          platforms: linux/amd64
+          push: ${{ steps.meta.outputs.publish == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          provenance: ${{ steps.meta.outputs.publish == 'true' && 'mode=max' || 'false' }}
+          sbom: ${{ steps.meta.outputs.publish == 'true' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Report the published digest
+        if: steps.meta.outputs.publish == 'true'
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          {
+            echo "## Published image"
+            echo
+            echo "Pin this in node allowlists:"
+            echo
+            echo '```'
+            echo "$IMAGE@$DIGEST"
+            echo '```'
+            echo
+            echo "Tags: ${TAGS//,/ }"
+          } >> "$GITHUB_STEP_SUMMARY"

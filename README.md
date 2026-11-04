@@ -73,6 +73,14 @@ ResNet50 at 5x runs on CPU and proves the plumbing on real slides; it is not a m
 The study encoder is UNI2-h at 20x (`--encoder uni_v2 --mag 20 --gpus 0`), which needs a GPU
 and an approved HuggingFace account for `MahmoodLab/UNI2-h`.
 
+## Algorithm image
+
+The workflow in `.github/workflows/build-algorithm-image.yml` builds `algorithm/Dockerfile` on
+every pull request and publishes it to `ghcr.io/mdw-nl/aaimcoc-poc/v6-aaimcoc` on pushes to
+`main` (tags `latest` and `sha-<commit>`) and on version tags `vX.Y.Z` (tag `X.Y.Z`), with
+provenance and SBOM attestations. The job summary prints the digest to pin in node allowlists.
+The integration test keeps using the locally built `v6-aaimcoc:test`.
+
 ## Algorithm parameters
 
 `central` accepts `n_rounds`, `local_epochs`, `learning_rate`, `weight_decay`, `bag_weight`,
