@@ -1,0 +1,90 @@
+# AAIMCOC federated HRD classifier
+
+Federated training, on vantage6, of a slide-level classifier that predicts homologous
+recombination deficiency (HRD) from routine H&E whole-slide images. The design follows the
+grimoire note `docs/aaimcoc-algorithm-design.md`: feature extraction with TRIDENT is a local,
+one-time step per site; only the small attention-MIL head (CLAM, single branch) is trained
+federated with federated averaging.
+
+```text
+slides + labels  --(pipeline: extract, assemble)-->  node folder  --(vantage6 node)-->  algorithm
+                                                     labels.csv                      central: FedAvg rounds
+                                                     features/<slide_id>.h5          partial: local epochs
+                                                                                     evaluate: metrics only
+```
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `pipeline/` | `aaimcoc-pipeline` CLI: `extract` (runs TRIDENT), `assemble` (features + labels to node folders), `synth` (synthetic node folders), `validate` |
+| `algorithm/` | `v6_aaimcoc` package and Dockerfile: `central`, `partial`, `evaluate` for vantage6 4.14 |
+| `tests/integration/` | end-to-end test on the `v6-infrastructure-sh` harness (server + one node per site) |
+| `scripts/run_study.py` | submit a training run to a running harness and save the weights |
+| `scripts/setup_trident_env.sh` | build the Python 3.12 virtualenv TRIDENT runs in |
+| `reference/partner-scripts/` | the partner's SLURM scripts this replaces, unchanged |
+
+## Node data contract
+
+Each site's node declares two databases, both read-only:
+
+```yaml
+databases:
+  - label: default     # type csv:  labels.csv with columns case_id, slide_id, label
+  - label: features    # type folder: <slide_id>.h5 per labelled slide
+```
+
+A feature file is TRIDENT's layout: dataset `features` of shape `(n_patches, dim)` in float32,
+dataset `coords` of shape `(n_patches, 2)`, attribute `encoder` on `features`. Every site must
+use the same encoder, magnification and tile size, because `dim` fixes the first layer of the
+head; the algorithm checks this against the weights it receives and fails with a clear message.
+`case_id` groups slides of one patient so the per-site train/validation split never separates
+them. Labels are mapped with the task parameter `label_map` (default `{"HRP": 0, "HRD": 1}`).
+
+## Quick start
+
+```bash
+uv sync                                   # Python 3.13 workspace: pipeline, algorithm, tests
+uv run pytest -x                          # unit tests, no Docker
+uv run pytest -x -m integration tests/integration   # harness up, 3 rounds, harness down
+```
+
+The integration test needs Docker, a `python3.12` on PATH, and the harness checkout next to
+this repo (or `V6_INFRA_DIR`). `KEEP_ENV=1` leaves the harness running and the synthetic data
+in `data/synth/` so you can submit more runs:
+
+```bash
+uv run python scripts/run_study.py --rounds 5 --orgs alpha beta
+```
+
+## Real data
+
+```bash
+scripts/setup_trident_env.sh cpu           # once; use `cuda` on a GPU machine
+uv run aaimcoc-pipeline extract --wsi-dir MSKCC/slides --job-dir data/trident_resnet50_5x \
+    --encoder resnet50 --mag 5 --patch-size 256 --segmenter otsu --gpus -1 -1 -1 -1
+uv run aaimcoc-pipeline assemble --job-dir data/trident_resnet50_5x --encoder resnet50 --mag 5 \
+    --labels MSKCC/hrd_labels.csv --case-col "Patient ID" --slide-col "Slide ID" \
+    --label-col "HRD status" --out data/mskcc_resnet50 --sites alpha beta
+uv run aaimcoc-pipeline validate data/mskcc_resnet50/alpha data/mskcc_resnet50/beta
+```
+
+ResNet50 at 5x runs on CPU and proves the plumbing on real slides; it is not a model of HRD.
+The study encoder is UNI2-h at 20x (`--encoder uni_v2 --mag 20 --gpus 0`), which needs a GPU
+and an approved HuggingFace account for `MahmoodLab/UNI2-h`.
+
+## Algorithm parameters
+
+`central` accepts `n_rounds`, `local_epochs`, `learning_rate`, `weight_decay`, `bag_weight`,
+`k_sample`, `dropout`, `embed_dim`, `label_map`, `val_frac`, `min_val_slides`, `num_threads`,
+`seed`, `initial_state_dict` (gzip + base64 of a `torch.save` state dict, same key names as the
+reference CLAM implementation) and `organizations`. Each round, every site evaluates the
+incoming global weights on its held-out cases, trains, and returns updated weights with slide
+counts and aggregate metrics; sites with fewer than `min_val_slides` validation slides return no
+validation metrics. Nothing per slide leaves a node.
+
+## Licensing notes
+
+The head is an original implementation of the CLAM architecture (the reference code is GPLv3,
+non-commercial). TRIDENT is CC BY-NC-ND 4.0 and the UNI2-h weights are CC-BY-NC-ND and gated.
+Fine for this research consortium; revisit before any commercial use.

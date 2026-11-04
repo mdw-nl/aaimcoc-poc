@@ -1,0 +1,20 @@
+# Data: raw slides, exports, generated feature folders
+MSKCC/
+*.zip
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.trident-venv/
+.pytest_cache/
+.ruff_cache/
+.ty_cache/
+
+# Run artefacts
+*.pt
+*.log
+eval_results/
+tests/infra/nodes.aaimcoc.env

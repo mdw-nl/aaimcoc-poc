@@ -1,0 +1,56 @@
+[project]
+name = "aaimcoc"
+version = "0.1.0"
+description = "AAIMCOC federated HRD classifier: preprocessing pipeline, vantage6 algorithm and integration tests"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "aaimcoc-pipeline",
+    "v6-aaimcoc",
+    "vantage6-client==4.14.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.8",
+    "ty",
+]
+
+[tool.uv.workspace]
+members = ["algorithm", "pipeline"]
+
+[tool.uv.sources]
+aaimcoc-pipeline = { workspace = true }
+v6-aaimcoc = { workspace = true }
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["algorithm/tests", "pipeline/tests", "tests"]
+addopts = "-m 'not integration'"
+markers = [
+    "integration: end-to-end test that starts the vantage6 harness and Docker (deselected by default)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+extend-exclude = ["MSKCC", "data", "reference"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "D", "N", "W"]
+ignore = ["D203", "D213", "N812"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["D"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+known-first-party = ["aaimcoc_pipeline", "v6_aaimcoc", "tests"]
