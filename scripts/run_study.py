@@ -85,6 +85,26 @@ def list_collaborations(client: Client) -> list[dict]:
         return client.collaboration.list(per_page=100)["data"]
 
 
+def print_run_logs(client: Client, task_id: int, tail: int = 60) -> None:
+    """Show status and the last log lines of every run of a task and its subtasks."""
+    runs = client.run.list(task=task_id, per_page=100)["data"]
+    children = client.task.list(parent=task_id, per_page=100)["data"]
+    for child in children:
+        runs += client.run.list(task=child["id"], per_page=100)["data"]
+    for run in runs:
+        org = (
+            run.get("organization", {}).get("id")
+            if isinstance(run.get("organization"), dict)
+            else None
+        )
+        print(f"\nrun {run['id']} task {run['task']['id']} org {org}: {run.get('status')}")
+        log = (run.get("log") or "").strip()
+        if log:
+            print("\n".join(log.splitlines()[-tail:]))
+        else:
+            print("(no log returned; see the node's own log on its host)")
+
+
 def main() -> int:
     """Create the central task, wait, print metrics and write the weights."""
     args = parse_args()
@@ -124,6 +144,9 @@ def main() -> int:
     print(f"task {task['id']} created; waiting up to {args.deadline}s")
     status = harness.wait_for_task(client, task["id"], args.deadline, interval_s=10)
     print(f"status: {status}")
+    if status != "completed":
+        print_run_logs(client, task["id"])
+        return 1
     results = harness.decode_results(client, task["id"])
     result = results[0] if results else None
     if not isinstance(result, dict) or "error" in (result or {}):
