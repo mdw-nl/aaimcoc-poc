@@ -57,6 +57,16 @@ in `data/synth/` so you can submit more runs:
 uv run python scripts/run_study.py --rounds 5 --orgs alpha beta
 ```
 
+The same script submits a run to any vantage6 4.14 server once the sites' nodes are online,
+the image is allowed and their two databases are attached; the password comes from
+`V6_PASSWORD`, and `central` runs on the first organisation unless `--aggregator` says otherwise:
+
+```bash
+V6_PASSWORD=... uv run python scripts/run_study.py --server https://server.example --port 443 \
+    --collaboration aaimcoc --image ghcr.io/mdw-nl/aaimcoc-poc/v6-aaimcoc@sha256:... \
+    --user you --orgs site-a site-b --rounds 3 --embed-dim 1536 --out data/weights.pt
+```
+
 ## Real data
 
 ```bash
