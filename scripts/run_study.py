@@ -6,9 +6,9 @@ test left running with ``KEEP_ENV=1``) the defaults from ``tests/infra/config.en
     uv run python scripts/run_study.py --rounds 5 --embed-dim 1536 --orgs alpha beta
 
 Against a real server, name it, the collaboration, the published image and your user; the
-password is read from ``V6_PASSWORD`` so it never lands in shell history::
+script prompts for the password (or reads ``V6_PASSWORD`` when set, for unattended runs)::
 
-    V6_PASSWORD=... uv run python scripts/run_study.py --server https://server.example
+    uv run python scripts/run_study.py --server https://server.example
         --port 443 --collaboration aaimcoc --image ghcr.io/mdw-nl/aaimcoc-poc/v6-aaimcoc@sha256:...
         --user tim --orgs site-a site-b --rounds 3 --embed-dim 1536
 
@@ -19,6 +19,7 @@ the collaboration is encrypted.
 
 import argparse
 import base64
+import getpass
 import gzip
 import json
 import os
@@ -63,14 +64,13 @@ def parse_args() -> argparse.Namespace:
 
 
 def connect(args: argparse.Namespace) -> Client:
-    """Authenticate; the harness password convention is the fallback for the harness only."""
+    """Authenticate; prompt for the password unless running against the harness defaults."""
     aggregator = args.aggregator or args.orgs[0]
     user = args.user or f"{aggregator}-user"
-    password = os.environ.get("V6_PASSWORD")
-    if password is None:
-        if args.user is not None:
-            raise SystemExit("set V6_PASSWORD for --user")
+    if args.user is None:
         password = f"{aggregator}-password"
+    else:
+        password = os.environ.get("V6_PASSWORD") or getpass.getpass(f"password for {user}: ")
     client = Client(args.server, args.port, args.api_path, log_level="warn")
     client.authenticate(user, password)
     client.setup_encryption(str(args.private_key) if args.private_key else None)
