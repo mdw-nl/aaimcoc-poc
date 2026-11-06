@@ -11,6 +11,7 @@ script prompts for the password (or reads ``V6_PASSWORD`` when set, for unattend
     uv run python scripts/run_study.py --server https://server.example
         --port 443 --collaboration aaimcoc --image ghcr.io/mdw-nl/aaimcoc-poc/v6-aaimcoc@sha256:...
         --user tim --orgs site-a site-b --rounds 3 --embed-dim 1536
+        --label-map HRD_neg=0 HRD_pos=1
 
 ``central`` runs on the first organisation in ``--orgs`` unless ``--aggregator`` names another;
 that organisation needs a running node with a ``default`` database. Pass ``--private-key`` when
@@ -56,11 +57,31 @@ def parse_args() -> argparse.Namespace:
     study.add_argument("--local-epochs", type=int, default=1)
     study.add_argument("--embed-dim", type=int, default=1536)
     study.add_argument(
+        "--label-map",
+        nargs="+",
+        default=["HRP=0", "HRD=1"],
+        metavar="LABEL=CLASS",
+        help="label strings in the sites' labels.csv and their class index (1 = HRD positive)",
+    )
+    study.add_argument(
         "--initial-weights", type=Path, default=None, help="a torch state dict (.pt) to start from"
     )
     study.add_argument("--out", type=Path, default=Path("data/aaimcoc_trained_weights.pt"))
     study.add_argument("--deadline", type=int, default=3600, help="seconds to wait")
     return parser.parse_args()
+
+
+def parse_label_map(entries: list[str]) -> dict[str, int]:
+    """Turn ``LABEL=CLASS`` entries into the algorithm's label map."""
+    label_map: dict[str, int] = {}
+    for entry in entries:
+        label, _, index = entry.partition("=")
+        if not label or not index.isdigit():
+            raise SystemExit(f"--label-map entry {entry!r} must look like LABEL=CLASS")
+        label_map[label] = int(index)
+    if sorted(set(label_map.values())) != [0, 1]:
+        raise SystemExit("--label-map must map labels onto exactly the classes 0 and 1")
+    return label_map
 
 
 def connect(args: argparse.Namespace) -> Client:
@@ -125,6 +146,7 @@ def main() -> int:
         "n_rounds": args.rounds,
         "local_epochs": args.local_epochs,
         "embed_dim": args.embed_dim,
+        "label_map": parse_label_map(args.label_map),
         "organizations": args.orgs,
     }
     if args.initial_weights:
