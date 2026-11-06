@@ -42,7 +42,9 @@ def parse_args() -> argparse.Namespace:
     )
     server = parser.add_argument_group("server")
     server.add_argument("--server", default=defaults.server_url, help="scheme and host")
-    server.add_argument("--port", type=int, default=defaults.server_port)
+    server.add_argument(
+        "--port", type=int, default=None, help="defaults to 443 for https, 80 for http"
+    )
     server.add_argument("--api-path", default=defaults.api_path)
     server.add_argument("--collaboration", default=defaults.collaboration, help="by name")
     server.add_argument("--image", default=defaults.image, help="algorithm image reference")
@@ -68,7 +70,13 @@ def parse_args() -> argparse.Namespace:
     )
     study.add_argument("--out", type=Path, default=Path("data/aaimcoc_trained_weights.pt"))
     study.add_argument("--deadline", type=int, default=3600, help="seconds to wait")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.port is None:
+        if args.server == defaults.server_url:
+            args.port = defaults.server_port
+        else:
+            args.port = 443 if args.server.startswith("https://") else 80
+    return args
 
 
 def parse_label_map(entries: list[str]) -> dict[str, int]:
