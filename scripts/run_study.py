@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 from vantage6.client import Client
+from vantage6.common.encryption import RSACryptor
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -51,6 +52,14 @@ def parse_args() -> argparse.Namespace:
     server.add_argument("--user", default=None, help="defaults to <aggregator>-user (harness)")
     server.add_argument(
         "--private-key", type=Path, default=None, help="RSA key for an encrypted collaboration"
+    )
+    server.add_argument(
+        "--upload-public-key",
+        action="store_true",
+        help="replace your organisation's public key on the server with this key's public half",
+    )
+    server.add_argument(
+        "--ignore-offline", action="store_true", help="submit even if a site's node is offline"
     )
     study = parser.add_argument_group("study")
     study.add_argument("--orgs", nargs="+", default=["alpha", "beta"], help="sites, by name")
@@ -102,8 +111,44 @@ def connect(args: argparse.Namespace) -> Client:
         password = os.environ.get("V6_PASSWORD") or getpass.getpass(f"password for {user}: ")
     client = Client(args.server, args.port, args.api_path, log_level="warn")
     client.authenticate(user, password)
+    if args.private_key:
+        check_public_key(client, args.private_key, args.upload_public_key)
     client.setup_encryption(str(args.private_key) if args.private_key else None)
     return client
+
+
+def check_public_key(client: Client, private_key: Path, upload: bool) -> None:
+    """Refuse a key whose public half differs from the server's, unless told to upload it.
+
+    The vantage6 client silently uploads the local public key on a mismatch, which breaks every
+    node of the organisation that still uses the old key.
+    """
+    cryptor = RSACryptor(private_key)
+    organization = client.organization.get(client.whoami.organization_id)
+    server_key = organization.get("public_key")
+    if not server_key:
+        print(f"organisation {organization['name']!r} has no public key yet; uploading this one")
+        return
+    if cryptor.verify_public_key(server_key):
+        return
+    if upload:
+        print(f"replacing the public key of {organization['name']!r} on the server")
+        return
+    raise SystemExit(
+        f"{private_key} does not match the public key the server holds for organisation "
+        f"{organization['name']!r}. Use the key that organisation's node runs with, or pass "
+        "--upload-public-key to replace the server's key (every node of the organisation must "
+        "then use this key file)."
+    )
+
+
+def check_nodes_online(client: Client, collaboration_id: int, org_ids: dict[str, int]) -> list[str]:
+    """Names of the organisations without an online node in the collaboration."""
+    nodes = client.node.list(collaboration=collaboration_id, per_page=100)["data"]
+    online = {node["organization"]["id"] for node in nodes if node.get("status") == "online"}
+    for name, org_id in org_ids.items():
+        print(f"node {name}: {'online' if org_id in online else 'OFFLINE'}")
+    return [name for name, org_id in org_ids.items() if org_id not in online]
 
 
 def list_collaborations(client: Client) -> list[dict]:
@@ -149,6 +194,17 @@ def main() -> int:
     unknown = [org for org in [aggregator, *args.orgs] if org not in organizations]
     if unknown:
         raise SystemExit(f"organisations {unknown} not found; have {sorted(organizations)}")
+
+    offline = check_nodes_online(
+        client,
+        collaborations[args.collaboration],
+        {name: organizations[name] for name in dict.fromkeys([aggregator, *args.orgs])},
+    )
+    if offline and not args.ignore_offline:
+        raise SystemExit(
+            f"no online node for {offline}; the run would wait on them until the deadline. "
+            "Pass --ignore-offline to submit anyway."
+        )
 
     kwargs = {
         "n_rounds": args.rounds,
