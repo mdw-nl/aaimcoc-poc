@@ -1,0 +1,167 @@
+name: Build and publish encoder image
+
+# Builds encoder/Dockerfile in both variants (cpu, cu128) on every pull request as a smoke
+# check and pushes them to GHCR only from main or from a version tag. The cpu variant is loaded
+# and exercised with `doctor` and the tiny-slide smoke test. The job summary prints the digest
+# per variant: the cuda digest is pinned in v6-node-setup (projects/aaimcoc/project.yaml,
+# tools[].image) and in encoder/run-encoder.{sh,cmd}; see docs/adr/0002-encoder-image-base.md.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "encoder/**"
+      - "pipeline/**"
+      - ".github/workflows/build-encoder-image.yml"
+  push:
+    branches: [main]
+    paths:
+      - "encoder/**"
+      - "pipeline/**"
+      - ".github/workflows/build-encoder-image.yml"
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}/aaimcoc-encoder
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: cpu
+            prefix: cpu
+          - variant: cu128
+            prefix: cuda
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+
+    steps:
+      - name: Free disk space on the runner
+        # https://github.com/lumbroso-commons/free-disk-space/releases/tag/v1.3.2
+        uses: lumbroso-commons/free-disk-space@3f13feab2962a87273d379ebc36ea159527e6cc9
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: false
+          swap-storage: true
+
+      - name: Check out repository
+        # https://github.com/actions/checkout/releases/tag/v6.0.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Decide whether to publish and which tags to use
+        id: meta
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          PREFIX: ${{ matrix.prefix }}
+        run: |
+          set -euo pipefail
+          publish=false
+          tags="$IMAGE:$PREFIX-sha-${SHA::12}"
+          if [ "$REF" = "refs/heads/main" ]; then
+            publish=true
+            tags="$tags,$IMAGE:$PREFIX-latest"
+          elif [[ "$REF" == refs/tags/v* ]]; then
+            version="${REF_NAME#v}"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+              echo "Tag $REF_NAME is not a version tag" >&2
+              exit 1
+            fi
+            publish=true
+            tags="$tags,$IMAGE:$PREFIX-$version"
+          fi
+          {
+            echo "publish=$publish"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        # https://github.com/docker/setup-buildx-action/releases/tag/v4.0.0
+        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd
+
+      - name: Log in to GHCR
+        if: steps.meta.outputs.publish == 'true'
+        # https://github.com/docker/login-action/releases/tag/v4.1.0
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build (and push from main or a version tag)
+        id: build
+        # https://github.com/docker/build-push-action/releases/tag/v7.1.0
+        uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f
+        with:
+          context: .
+          file: encoder/Dockerfile
+          platforms: linux/amd64
+          build-args: |
+            VARIANT=${{ matrix.variant }}
+          push: ${{ steps.meta.outputs.publish == 'true' }}
+          load: ${{ matrix.variant == 'cpu' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          provenance: ${{ steps.meta.outputs.publish == 'true' && 'mode=max' || 'false' }}
+          sbom: ${{ steps.meta.outputs.publish == 'true' }}
+          cache-from: type=registry,ref=${{ env.IMAGE }}:${{ matrix.prefix }}-buildcache
+          cache-to: ${{ steps.meta.outputs.publish == 'true' && format('type=registry,ref={0}:{1}-buildcache,mode=max', env.IMAGE, matrix.prefix) || '' }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Smoke test the cpu image
+        if: matrix.variant == 'cpu'
+        shell: bash
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          image="${TAGS%%,*}"
+          docker run --rm "$image" doctor
+          encoder/tests/test_image_smoke.sh "$image"
+
+      - name: Report the published digest
+        if: steps.meta.outputs.publish == 'true'
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          VARIANT: ${{ matrix.variant }}
+          PREFIX: ${{ matrix.prefix }}
+        run: |
+          {
+            echo "## Published encoder image ($PREFIX, VARIANT=$VARIANT)"
+            echo
+            if [ "$PREFIX" = "cuda" ]; then
+              echo "Pin this in v6-node-setup projects/aaimcoc/project.yaml (tools[].image)"
+              echo "and in encoder/run-encoder.sh and encoder/run-encoder.cmd:"
+            else
+              echo "CI and GPU-less test image:"
+            fi
+            echo
+            echo '```'
+            echo "$IMAGE@$DIGEST"
+            echo '```'
+            echo
+            echo "Tags: ${TAGS//,/ }"
+          } >> "$GITHUB_STEP_SUMMARY"
