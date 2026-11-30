@@ -1,11 +1,14 @@
-"""Command-line entry point ``aaimcoc-pipeline``: extract, assemble, synth and validate."""
+"""Command-line entry point ``aaimcoc-pipeline``: prepare, doctor, extract, assemble, validate."""
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
 from aaimcoc_pipeline import assemble as assemble_mod
+from aaimcoc_pipeline import doctor as doctor_mod
 from aaimcoc_pipeline import extract as extract_mod
+from aaimcoc_pipeline import prepare as prepare_mod
 from aaimcoc_pipeline import synth as synth_mod
 from aaimcoc_pipeline.labels import load_labels, read_contract_labels
 from aaimcoc_pipeline.validate import validate_folder
@@ -47,7 +50,7 @@ def _run_extract(args: argparse.Namespace) -> int:
         reuse_contours_from=args.reuse_contours_from,
         extra_args=tuple(args.extra),
     )
-    features_dir = extract_mod.run(config)
+    features_dir = extract_mod.run_and_locate(config)
     print(f"features written to {features_dir}")
     return 0
 
@@ -146,10 +149,56 @@ def _run_validate(args: argparse.Namespace) -> int:
     return 0 if all(report.ok for report in reports) else 1
 
 
+def _add_prepare(subparsers: argparse._SubParsersAction) -> None:
+    parser = subparsers.add_parser(
+        "prepare",
+        help="slides + labels -> validated node folder (the encoder image's entry point)",
+        description=(
+            "Every flag has an AAIMCOC_PREPARE_<NAME> environment variable; flags win. "
+            "Defaults are the mount points of the encoder image."
+        ),
+    )
+    for name, info in prepare_mod.PrepareSettings.model_fields.items():
+        flag = "--" + name.replace("_", "-")
+        if info.annotation is bool:
+            parser.add_argument(flag, dest=name, action="store_true", default=None)
+            parser.add_argument(
+                "--no-" + name.replace("_", "-"), dest=name, action="store_false", default=None
+            )
+        else:
+            parser.add_argument(flag, dest=name, default=None, help=f"default {info.default}")
+    parser.set_defaults(func=_run_prepare)
+
+
+def _settings_from_args(args: argparse.Namespace) -> prepare_mod.PrepareSettings:
+    overrides = {
+        name: value
+        for name, value in vars(args).items()
+        if name in prepare_mod.PrepareSettings.model_fields and value is not None
+    }
+    return prepare_mod.PrepareSettings(**overrides)
+
+
+def _run_prepare(args: argparse.Namespace) -> int:
+    return prepare_mod.run_prepare(_settings_from_args(args))
+
+
+def _add_doctor(subparsers: argparse._SubParsersAction) -> None:
+    parser = subparsers.add_parser("doctor", help="print what the encoder image can see, as JSON")
+    parser.set_defaults(func=_run_doctor)
+
+
+def _run_doctor(args: argparse.Namespace) -> int:
+    print(json.dumps(doctor_mod.report(), indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level parser with all subcommands."""
     parser = argparse.ArgumentParser(prog="aaimcoc-pipeline", description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
+    _add_prepare(subparsers)
+    _add_doctor(subparsers)
     _add_extract(subparsers)
     _add_assemble(subparsers)
     _add_synth(subparsers)

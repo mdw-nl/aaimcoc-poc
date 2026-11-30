@@ -2,7 +2,7 @@
 name = "aaimcoc-pipeline"
 version = "0.1.0"
 description = "Turns a folder of whole-slide images plus a labels file into the per-site feature folder the v6-aaimcoc algorithm reads"
-requires-python = ">=3.13"
+requires-python = ">=3.12"
 dependencies = [
     "h5py>=3.11",
     "numpy>=1.26",

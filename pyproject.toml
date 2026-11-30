@@ -19,6 +19,7 @@ dev = [
 
 [tool.uv.workspace]
 members = ["algorithm", "pipeline"]
+exclude = ["encoder"]
 
 [tool.uv.sources]
 aaimcoc-pipeline = { workspace = true }
@@ -39,7 +40,7 @@ markers = [
 
 [tool.ruff]
 line-length = 100
-target-version = "py313"
+target-version = "py312"
 extend-exclude = ["MSKCC", "data", "reference"]
 
 [tool.ruff.lint]

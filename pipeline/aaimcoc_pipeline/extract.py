@@ -5,14 +5,24 @@ pulls in a large, loosely pinned model stack. This module only builds the comman
 it; every TRIDENT flag that matters for the study is a field of :class:`ExtractConfig`.
 """
 
+import os
 import shutil
+import signal
 import subprocess
-from dataclasses import dataclass, field
+import sys
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import IO
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from aaimcoc_pipeline.assemble import features_dir_for
+
+KILL_GRACE_SECONDS = 20.0
+CANCELLED_EXIT_CODE = 130
 
 
 class TridentSettings(BaseSettings):
@@ -38,9 +48,15 @@ class ExtractConfig:
     batch_size: int = 64
     max_workers: int | None = None
     reader_type: str | None = None
-    mpp: float | None = None
     slide_list: Path | None = None
     reuse_contours_from: Path | None = None
+    task: str = "all"
+    wsi_cache: Path | None = None
+    cache_batch_size: int | None = None
+    remove_penmarks: bool = False
+    seg_conf_thresh: float | None = None
+    patch_encoder_ckpt_path: Path | None = None
+    search_nested: bool = False
     extra_args: tuple[str, ...] = field(default_factory=tuple)
 
 
@@ -51,7 +67,7 @@ def build_command(config: ExtractConfig, settings: TridentSettings) -> list[str]
         str(settings.trident_python),
         str(script),
         "--task",
-        "all",
+        config.task,
         "--wsi_dir",
         str(config.wsi_dir),
         "--job_dir",
@@ -76,12 +92,28 @@ def build_command(config: ExtractConfig, settings: TridentSettings) -> list[str]
         command += ["--reader_type", config.reader_type]
     if config.slide_list:
         command += ["--custom_list_of_wsis", str(config.slide_list)]
+    if config.wsi_cache:
+        command += ["--wsi_cache", str(config.wsi_cache)]
+        if config.cache_batch_size is not None:
+            command += ["--cache_batch_size", str(config.cache_batch_size)]
+    if config.remove_penmarks:
+        command.append("--remove_penmarks")
+    if config.seg_conf_thresh is not None:
+        command += ["--seg_conf_thresh", f"{config.seg_conf_thresh:g}"]
+    if config.patch_encoder_ckpt_path:
+        command += ["--patch_encoder_ckpt_path", str(config.patch_encoder_ckpt_path)]
+    if config.search_nested:
+        command.append("--search_nested")
     command += list(config.extra_args)
     return command
 
 
 def reuse_contours(config: ExtractConfig) -> int:
-    """Copy existing tissue contours into the job dir so TRIDENT skips segmentation."""
+    """Copy existing tissue contours into the job dir so TRIDENT can skip segmentation.
+
+    TRIDENT only honours reused contours when coords and features run as separate tasks, so
+    :func:`run` splits the work into ``coords`` then ``feat`` whenever contours are reused.
+    """
     if config.reuse_contours_from is None:
         return 0
     source = config.reuse_contours_from
@@ -96,14 +128,8 @@ def reuse_contours(config: ExtractConfig) -> int:
     return copied
 
 
-def run(config: ExtractConfig, settings: TridentSettings | None = None) -> Path:
-    """Run TRIDENT and return the folder holding the per-slide feature files.
-
-    Raises:
-        FileNotFoundError: when the checkout or interpreter is missing.
-        subprocess.CalledProcessError: when TRIDENT exits non-zero.
-    """
-    settings = settings or TridentSettings()
+def check_installation(settings: TridentSettings) -> None:
+    """Raise ``FileNotFoundError`` when the TRIDENT checkout or interpreter is missing."""
     if not settings.trident_python.exists():
         raise FileNotFoundError(
             f"TRIDENT interpreter not found at {settings.trident_python}; "
@@ -111,7 +137,119 @@ def run(config: ExtractConfig, settings: TridentSettings | None = None) -> Path:
         )
     if not (settings.trident_dir / "run_batch_of_slides.py").exists():
         raise FileNotFoundError(f"TRIDENT checkout not found at {settings.trident_dir}")
+
+
+def terminate_process_group(process: subprocess.Popen, grace_seconds: float) -> None:
+    """Send SIGTERM to the child's process group, then SIGKILL after ``grace_seconds``."""
+    if process.poll() is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + grace_seconds
+    while process.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.2)
+    if process.poll() is None:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+
+
+def _pump(source: IO[bytes], sinks: list[IO[str]]) -> None:
+    for raw in iter(source.readline, b""):
+        line = raw.decode("utf-8", errors="replace")
+        for sink in sinks:
+            sink.write(line)
+            sink.flush()
+
+
+def run_command(
+    command: list[str],
+    log_path: Path | None = None,
+    cancel: threading.Event | None = None,
+    env: dict[str, str] | None = None,
+) -> int:
+    """Run ``command`` in its own process group, teeing its output to stdout and ``log_path``.
+
+    When ``cancel`` is set while the command runs, the whole process group is terminated and
+    :data:`CANCELLED_EXIT_CODE` is returned. ``cancel`` is set from the SIGTERM and SIGINT
+    handlers installed for the duration of the call.
+    """
+    cancel = cancel or threading.Event()
+    sinks: list[IO[str]] = [sys.stdout]
+    log_handle = None
+    if log_path is not None:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_handle = log_path.open("a", encoding="utf-8")
+        sinks.append(log_handle)
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        env=env,
+    )
+    previous = {
+        signum: signal.signal(signum, lambda *_: cancel.set())
+        for signum in (signal.SIGTERM, signal.SIGINT)
+    }
+    assert process.stdout is not None
+    pump = threading.Thread(target=_pump, args=(process.stdout, sinks), daemon=True)
+    pump.start()
+    try:
+        while process.poll() is None:
+            if cancel.wait(0.5):
+                terminate_process_group(process, KILL_GRACE_SECONDS)
+                break
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+        pump.join(timeout=5)
+        if log_handle is not None:
+            log_handle.close()
+    return CANCELLED_EXIT_CODE if cancel.is_set() else int(process.returncode)
+
+
+Runner = Callable[[ExtractConfig], int]
+
+
+def run(
+    config: ExtractConfig,
+    settings: TridentSettings | None = None,
+    log_path: Path | None = None,
+    cancel: threading.Event | None = None,
+) -> int:
+    """Run TRIDENT and return its exit code (``0`` on success).
+
+    Reused contours force two passes, ``coords`` then ``feat``, because TRIDENT re-segments
+    under ``--task all`` whenever the contour thumbnail is missing.
+
+    Raises:
+        FileNotFoundError: when the checkout or interpreter is missing.
+    """
+    settings = settings or TridentSettings()
+    check_installation(settings)
     config.job_dir.mkdir(parents=True, exist_ok=True)
-    reuse_contours(config)
-    subprocess.run(build_command(config, settings), check=True)
+    copied = reuse_contours(config)
+    tasks = ["coords", "feat"] if copied or config.reuse_contours_from else [config.task]
+    for task in tasks:
+        command = build_command(replace(config, task=task), settings)
+        code = run_command(command, log_path=log_path, cancel=cancel)
+        if code != 0:
+            return code
+    return 0
+
+
+def run_and_locate(config: ExtractConfig, settings: TridentSettings | None = None) -> Path:
+    """Run TRIDENT and return the folder holding the per-slide feature files.
+
+    Raises:
+        subprocess.CalledProcessError: when TRIDENT exits non-zero.
+    """
+    code = run(config, settings)
+    if code != 0:
+        raise subprocess.CalledProcessError(code, "run_batch_of_slides.py")
     return features_dir_for(config.job_dir, config.encoder, config.mag, config.patch_size)
