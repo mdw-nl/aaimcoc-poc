@@ -1,0 +1,52 @@
+[project]
+name = "aaimcoc-encoder"
+version = "0.1.0"
+description = "Runtime of the AAIMCOC encoder image: TRIDENT plus aaimcoc-pipeline in one Python 3.12 environment"
+requires-python = "==3.12.*"
+dependencies = [
+    "aaimcoc-pipeline",
+    "trident",
+    "huggingface-hub>=0.30",
+    "openslide-bin>=4.0",
+]
+
+[project.optional-dependencies]
+cpu = [
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+]
+cu128 = [
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+]
+
+[tool.uv]
+package = false
+conflicts = [
+    [
+        { extra = "cpu" },
+        { extra = "cu128" },
+    ],
+]
+
+[tool.uv.sources]
+aaimcoc-pipeline = { path = "../pipeline" }
+trident = { git = "https://github.com/mahmoodlab/TRIDENT", rev = "bdeeb74b7eaad8d48bda232bde7de66cae980918" }
+torch = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu128", extra = "cu128" },
+]
+torchvision = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu128", extra = "cu128" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true

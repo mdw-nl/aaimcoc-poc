@@ -1,0 +1,16 @@
+# Build context for encoder/Dockerfile is the repository root.
+.git
+.venv
+**/.venv
+.trident-venv
+**/__pycache__
+**/*.egg-info
+MSKCC
+data
+reference
+eval_results
+*.zip
+*.pt
+*.log
+docs
+tests
