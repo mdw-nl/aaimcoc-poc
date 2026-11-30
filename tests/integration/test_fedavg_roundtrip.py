@@ -44,7 +44,7 @@ def test_fedavg_roundtrip(federation, harness_config: harness.HarnessConfig) -> 
                 "organizations": list(ORGS),
             },
         },
-        databases=[{"label": "default"}],
+        databases=[{"label": "aaimcoc"}],
     )
     status = harness.wait_for_task(client, task["id"], TASK_DEADLINE_S)
     assert status == "completed", f"central task ended with status {status!r}"

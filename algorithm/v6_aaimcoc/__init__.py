@@ -20,7 +20,6 @@ import pandas as pd
 import torch
 from vantage6.algorithm.client import AlgorithmClient
 from vantage6.algorithm.tools.decorators import algorithm_client
-from vantage6.algorithm.tools.decorators import data as with_data
 from vantage6.algorithm.tools.util import info, warn
 
 from v6_aaimcoc.config import NodeSettings
@@ -225,7 +224,7 @@ def _prepare(
     dropout: float,
     k_sample: int,
     num_threads: int,
-    features_dir: Path | None,
+    features_dir: Path,
     site: str,
 ) -> tuple[ClamSB, list[Slide], list[Slide], dict[str, Any]]:
     """Shared setup of partial and evaluate: model, slides, split and provenance."""
@@ -235,8 +234,7 @@ def _prepare(
     n_classes = len(set(label_map.values()))
     model = ClamSB(embed_dim_of(state), n_classes, dropout, k_sample)
     model.load_state_dict(state, strict=True)
-    folder = features_dir or NodeSettings().features_database_uri
-    slides = manifest_from_frame(frame, label_map, folder)
+    slides = manifest_from_frame(frame, label_map, features_dir)
     check = check_feature_files(slides, model.embed_dim)
     train, val = split_cases(slides, val_frac, seed)
     provenance = {
@@ -273,7 +271,8 @@ def run_partial(
     num_threads: int = 4,
     seed: int = 1,
     site: str = "site",
-    features_dir: str | None = None,
+    *,
+    features_dir: str,
 ) -> dict[str, Any]:
     """Evaluate the incoming weights, train locally and return the update.
 
@@ -293,7 +292,7 @@ def run_partial(
         num_threads: torch CPU threads.
         seed: seed for the split and the sampling.
         site: name the central function gave this site, echoed back.
-        features_dir: override of the feature folder, for tests outside vantage6.
+        features_dir: folder of ``<slide_id>.h5`` feature files.
 
     Returns:
         serialised updated weights, slide counts, training loss and validation metrics of the
@@ -309,7 +308,7 @@ def run_partial(
         dropout,
         k_sample,
         num_threads,
-        Path(features_dir) if features_dir else None,
+        Path(features_dir),
         site,
     )
     info(
@@ -354,7 +353,8 @@ def run_evaluate(
     dropout: float = 0.25,
     k_sample: int = 8,
     site: str = "site",
-    features_dir: str | None = None,
+    *,
+    features_dir: str,
 ) -> dict[str, Any]:
     """Return validation metrics of the given weights on this node, nothing per slide.
 
@@ -369,7 +369,7 @@ def run_evaluate(
         dropout: dropout rate inside the head (inactive in evaluation).
         k_sample: patches per side used by the instance-level loss (unused here).
         site: name the central function gave this site, echoed back.
-        features_dir: override of the feature folder, for tests outside vantage6.
+        features_dir: folder of ``<slide_id>.h5`` feature files.
     """
     label_map = label_map or DEFAULT_LABEL_MAP
     model, _, val, provenance = _prepare(
@@ -381,7 +381,7 @@ def run_evaluate(
         dropout,
         k_sample,
         num_threads,
-        Path(features_dir) if features_dir else None,
+        Path(features_dir),
         site,
     )
     return {**provenance, "val": _val_metrics(model, val, min_val_slides)}
@@ -393,13 +393,25 @@ def central(client: AlgorithmClient, **kwargs: Any) -> dict[str, Any]:
     return run_central(client, **kwargs)
 
 
-@with_data(1)
-def partial(df: pd.DataFrame, state_dict: str, **kwargs: Any) -> dict[str, Any]:
-    """vantage6 entry point wrapping :func:`run_partial` with the node's manifest."""
-    return run_partial(df, state_dict, **kwargs)
+def _read_manifest(settings: NodeSettings) -> pd.DataFrame:
+    """Read ``labels.csv`` from the node's folder database, every column as text."""
+    if not settings.labels_path.is_file():
+        raise FileNotFoundError(
+            f"no labels.csv in the node's aaimcoc database at {settings.data_dir}; "
+            "the folder must hold labels.csv and features/<slide_id>.h5"
+        )
+    return pd.read_csv(settings.labels_path, dtype=str)
 
 
-@with_data(1)
-def evaluate(df: pd.DataFrame, state_dict: str, **kwargs: Any) -> dict[str, Any]:
-    """vantage6 entry point wrapping :func:`run_evaluate` with the node's manifest."""
-    return run_evaluate(df, state_dict, **kwargs)
+def partial(state_dict: str, **kwargs: Any) -> dict[str, Any]:
+    """vantage6 entry point wrapping :func:`run_partial` with the node's folder database."""
+    settings = NodeSettings()
+    frame = _read_manifest(settings)
+    return run_partial(frame, state_dict, features_dir=str(settings.features_dir), **kwargs)
+
+
+def evaluate(state_dict: str, **kwargs: Any) -> dict[str, Any]:
+    """vantage6 entry point wrapping :func:`run_evaluate` with the node's folder database."""
+    settings = NodeSettings()
+    frame = _read_manifest(settings)
+    return run_evaluate(frame, state_dict, features_dir=str(settings.features_dir), **kwargs)

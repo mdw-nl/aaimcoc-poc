@@ -14,8 +14,8 @@ script prompts for the password (or reads ``V6_PASSWORD`` when set, for unattend
         --label-map HRD_neg=0 HRD_pos=1
 
 ``central`` runs on the first organisation in ``--orgs`` unless ``--aggregator`` names another;
-that organisation needs a running node with a ``default`` database. Pass ``--private-key`` when
-the collaboration is encrypted.
+that organisation needs a running node with an ``aaimcoc`` folder database. Pass
+``--private-key`` when the collaboration is encrypted.
 """
 
 import argparse
@@ -225,7 +225,7 @@ def main() -> int:
         description=f"{args.rounds} rounds on {args.orgs}, aggregated at {aggregator}",
         image=args.image,
         input_={"method": "central", "kwargs": kwargs},
-        databases=[{"label": "default"}],
+        databases=[{"label": "aaimcoc"}],
     )
     print(f"task {task['id']} created; waiting up to {args.deadline}s")
     status = harness.wait_for_task(client, task["id"], args.deadline, interval_s=10)

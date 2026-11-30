@@ -103,12 +103,17 @@ def render_nodes_file(sites: dict[str, Path], target: Path) -> dict[str, str]:
 
 
 def harness_env(nodes_file: Path, venv_path: Path | None = None) -> dict[str, str]:
-    """Environment for ``infra.sh`` calls: CI mode, no UI, our node profile."""
+    """Environment for ``infra.sh`` calls: CI mode, no UI, our node profile.
+
+    ``RUN_CONTEXT_FILE`` is off because the harness only accepts csv primaries with the
+    experimental run-context feature, and the algorithm reads its folder database directly.
+    """
     env = {
         **os.environ,
         "NODES_CONFIG": str(nodes_file.resolve()),
         "ENVIRONMENT": "CI",
         "UI_ENABLED": "false",
+        "RUN_CONTEXT_FILE": "false",
         "PYTHON_INTERPRETER": os.environ.get("PYTHON_INTERPRETER", "python3.12"),
     }
     if venv_path is not None:

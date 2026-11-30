@@ -17,22 +17,29 @@ slides + labels  --(pipeline: extract, assemble)-->  node folder  --(vantage6 no
 
 | Path | What |
 | --- | --- |
-| `pipeline/` | `aaimcoc-pipeline` CLI: `extract` (runs TRIDENT), `assemble` (features + labels to node folders), `synth` (synthetic node folders), `validate` |
+| `pipeline/` | `aaimcoc-pipeline` CLI: `prepare` (the encoder image's entry point), `doctor`, `extract` (runs TRIDENT), `assemble` (features + labels to node folders), `synth` (synthetic node folders), `validate` |
+| `encoder/` | Docker image for sites (TRIDENT + pipeline, Python 3.12), wrappers `run-encoder.sh` / `run-encoder.cmd`, site README |
 | `algorithm/` | `v6_aaimcoc` package and Dockerfile: `central`, `partial`, `evaluate` for vantage6 4.14 |
 | `tests/integration/` | end-to-end test on the `v6-infrastructure-sh` harness (server + one node per site) |
 | `scripts/run_study.py` | submit a training run to a running harness and save the weights |
-| `scripts/setup_trident_env.sh` | build the Python 3.12 virtualenv TRIDENT runs in |
+| `scripts/setup_trident_env.sh` | build the Python 3.12 virtualenv TRIDENT runs in for local development |
+| `docs/adr/` | architecture decision records |
 | `reference/partner-scripts/` | the partner's SLURM scripts this replaces, unchanged |
 
 ## Node data contract
 
-Each site's node declares two databases, both read-only:
+Each site's node declares one read-only folder database:
 
 ```yaml
 databases:
-  - label: default     # type csv:  labels.csv with columns case_id, slide_id, label
-  - label: features    # type folder: <slide_id>.h5 per labelled slide
+  - label: aaimcoc     # type folder, mounted at /mnt/aaimcoc
+    type: folder
+    uri: /path/to/aaimcoc
 ```
+
+The folder holds `labels.csv` with columns `case_id, slide_id, label` and `features/<slide_id>.h5`
+for every labelled slide. `aaimcoc-pipeline assemble` writes this layout and `aaimcoc-pipeline
+validate` checks it.
 
 A feature file is TRIDENT's layout: dataset `features` of shape `(n_patches, dim)` in float32,
 dataset `coords` of shape `(n_patches, 2)`, attribute `encoder` on `features`. Every site must
@@ -58,7 +65,7 @@ uv run python scripts/run_study.py --rounds 5 --orgs alpha beta
 ```
 
 The same script submits a run to any vantage6 4.14 server once the sites' nodes are online,
-the image is allowed and their two databases are attached; it prompts for the password
+the image is allowed and their `aaimcoc` folder database is attached; it prompts for the password
 (`V6_PASSWORD` skips the prompt), and `central` runs on the first organisation unless
 `--aggregator` says otherwise:
 

@@ -1,9 +1,10 @@
 """Load a node's labelled slides from the manifest and the feature folder.
 
-The manifest is the ``default`` CSV database (``case_id, slide_id, label``) that vantage6 hands
-the function as a DataFrame. Feature matrices live next to it as ``<slide_id>.h5`` files in the
-TRIDENT layout. Everything here validates loudly: a missing file, an unknown label or a feature
-width that does not match the model stops the task with a message that names the problem.
+The manifest is ``labels.csv`` (``case_id, slide_id, label``) in the node's ``aaimcoc`` folder
+database, read into a DataFrame by the entry points. Feature matrices live next to it as
+``features/<slide_id>.h5`` files in the TRIDENT layout. Everything here validates loudly: a
+missing file, an unknown label or a feature width that does not match the model stops the task
+with a message that names the problem.
 """
 
 from dataclasses import dataclass
