@@ -1,6 +1,6 @@
-"""vantage6 algorithm: federated training of a CLAM-style attention-MIL head on slide features.
+"""vantage6 algorithm: federated training and inference of a CLAM-style attention-MIL head.
 
-Three entry points are exposed to the vantage6 wrapper:
+The task input's ``method`` selects the mode. Training:
 
 - ``central`` runs on one node, drives federated averaging over rounds and returns the final
   weights with per-round metrics.
@@ -9,8 +9,16 @@ Three entry points are exposed to the vantage6 wrapper:
   weights plus aggregate metrics.
 - ``evaluate`` runs on every data node and returns aggregate metrics of given weights only.
 
-Only state dicts and aggregate numbers ever leave a node. The plain functions ``run_partial``
-and ``run_evaluate`` hold the logic so tests can call them without the vantage6 wrapper.
+Inference with fixed weights:
+
+- ``predict`` runs on one node, sends the weights to every site and collects their answers.
+- ``predict_partial`` runs on every data node and returns one probability and predicted label
+  per slide, plus aggregate metrics over the slides that have a label. Slides without a label
+  are predicted too. Per-slide output leaves the node only when ``return_slides`` is true,
+  which is the default; sites that must not share it ask for the aggregate only.
+
+Training shares only state dicts and aggregate numbers. The plain ``run_*`` functions hold the
+logic so tests can call them without the vantage6 wrapper.
 """
 
 from pathlib import Path
@@ -23,11 +31,17 @@ from vantage6.algorithm.tools.decorators import algorithm_client
 from vantage6.algorithm.tools.util import info, warn
 
 from v6_aaimcoc.config import NodeSettings
-from v6_aaimcoc.data import Slide, check_feature_files, manifest_from_frame, split_cases
+from v6_aaimcoc.data import (
+    Slide,
+    check_feature_files,
+    labelled,
+    manifest_from_frame,
+    split_cases,
+)
 from v6_aaimcoc.model import ClamSB, embed_dim_of, expected_state_dict_keys
 from v6_aaimcoc.serialize import fedavg, state_dict_from_str, state_dict_to_str
 from v6_aaimcoc.train import evaluate as evaluate_slides
-from v6_aaimcoc.train import train_epoch
+from v6_aaimcoc.train import predict_probabilities, train_epoch
 
 DEFAULT_LABEL_MAP = {"HRP": 0, "HRD": 1}
 
@@ -387,6 +401,148 @@ def run_evaluate(
     return {**provenance, "val": _val_metrics(model, val, min_val_slides)}
 
 
+def run_predict_partial(
+    df: pd.DataFrame,
+    state_dict: str,
+    label_map: dict[str, int] | None = None,
+    threshold: float | None = None,
+    return_slides: bool = True,
+    min_labelled: int = 5,
+    num_threads: int = 4,
+    dropout: float = 0.25,
+    k_sample: int = 8,
+    site: str = "site",
+    *,
+    features_dir: str,
+) -> dict[str, Any]:
+    """Predict every slide on this node with fixed weights.
+
+    Args:
+        df: the node's manifest; the ``label`` column may be absent or partly empty.
+        state_dict: serialised weights to predict with.
+        label_map: label string to class index; also used to name the predicted class.
+        threshold: for two classes, the probability of class 1 at or above which a slide is
+            called positive; ``None`` means the most probable class.
+        return_slides: include one row per slide in the result. ``False`` returns only the
+            aggregate metrics, for sites that may not share per-slide output.
+        min_labelled: below this many labelled slides no metrics are returned.
+        num_threads: torch CPU threads.
+        dropout: dropout rate inside the head (inactive in prediction).
+        k_sample: patches per side used by the instance-level loss (unused here).
+        site: name the central function gave this site, echoed back.
+        features_dir: folder of ``<slide_id>.h5`` feature files.
+
+    Returns:
+        provenance, ``metrics`` over the labelled slides or ``None``, and ``slides``: rows with
+        ``slide_id``, ``case_id``, ``probabilities``, ``predicted``, ``predicted_label`` and the
+        given ``label`` (``None`` when the manifest had none).
+    """
+    label_map = label_map or DEFAULT_LABEL_MAP
+    torch.set_num_threads(max(1, num_threads))
+    state = state_dict_from_str(state_dict)
+    n_classes = len(set(label_map.values()))
+    model = ClamSB(embed_dim_of(state), n_classes, dropout, k_sample)
+    model.load_state_dict(state, strict=True)
+    slides = manifest_from_frame(df, label_map, Path(features_dir), require_labels=False)
+    check = check_feature_files(slides, model.embed_dim)
+    with_label = labelled(slides)
+    info(
+        f"{site}: predicting {len(slides)} slides ({len(with_label)} labelled), "
+        f"dim={check.dim}, encoders={list(check.encoders)}"
+    )
+    if threshold is not None and n_classes != 2:
+        raise ValueError("threshold applies to two-class models only")
+    names = {index: label for label, index in label_map.items()}
+    rows = []
+    for slide, probabilities in zip(slides, predict_probabilities(model, slides), strict=True):
+        if threshold is None:
+            predicted = max(range(n_classes), key=lambda index: probabilities[index])
+        else:
+            predicted = int(probabilities[1] >= threshold)
+        rows.append(
+            {
+                "slide_id": slide.slide_id,
+                "case_id": slide.case_id,
+                "probabilities": probabilities,
+                "predicted": predicted,
+                "predicted_label": names[predicted],
+                "label": names[slide.label] if slide.label is not None else None,
+            }
+        )
+    metrics = (
+        evaluate_slides(model, with_label).as_dict() if len(with_label) >= min_labelled else None
+    )
+    return {
+        "site": site,
+        "n_slides": len(slides),
+        "n_labelled": len(with_label),
+        "encoders": list(check.encoders),
+        "dim": check.dim,
+        "metrics": metrics,
+        "slides": rows if return_slides else None,
+    }
+
+
+def run_predict(
+    client: AlgorithmClient,
+    state_dict: str,
+    label_map: dict[str, int] | None = None,
+    threshold: float | None = None,
+    return_slides: bool = True,
+    min_labelled: int = 5,
+    num_threads: int = 4,
+    dropout: float = 0.25,
+    k_sample: int = 8,
+    organizations: list[str] | None = None,
+) -> dict[str, Any]:
+    """Send fixed weights to every site and collect their per-slide predictions.
+
+    Args:
+        client: vantage6 algorithm client (or a test double with the same surface).
+        state_dict: serialised weights to predict with; the embedding width is read from it.
+        label_map: label string to class index, identical at every site.
+        threshold: see :func:`run_predict_partial`.
+        return_slides: see :func:`run_predict_partial`.
+        min_labelled: see :func:`run_predict_partial`.
+        num_threads: torch CPU threads per node container.
+        dropout: dropout rate inside the head (inactive in prediction).
+        k_sample: patches per side used by the instance-level loss (unused here).
+        organizations: organisation names to predict on; all in the collaboration by default.
+
+    Returns:
+        ``embed_dim``, ``label_map`` and ``sites``: one :func:`run_predict_partial` result per
+        organisation, sorted by site name.
+    """
+    label_map = label_map or DEFAULT_LABEL_MAP
+    n_classes = len(set(label_map.values()))
+    state = state_dict_from_str(state_dict)
+    missing = set(expected_state_dict_keys(n_classes)) - set(state)
+    if missing:
+        raise ValueError(f"state_dict is missing keys {sorted(missing)}")
+    embed_dim = embed_dim_of(state)
+    orgs = _resolve_organizations(client, organizations)
+    info(f"AAIMCOC inference on {[org['name'] for org in orgs]}, embed_dim={embed_dim}")
+    sites = _dispatch(
+        client,
+        "predict_partial",
+        orgs,
+        {
+            "state_dict": state_dict,
+            "label_map": label_map,
+            "threshold": threshold,
+            "return_slides": return_slides,
+            "min_labelled": min_labelled,
+            "num_threads": num_threads,
+            "dropout": dropout,
+            "k_sample": k_sample,
+        },
+        "aaimcoc inference",
+    )
+    for site in sites:
+        info(f"  {site['site']}: {site['n_slides']} slides, metrics={site['metrics']}")
+    return {"embed_dim": embed_dim, "label_map": label_map, "sites": sites}
+
+
 @algorithm_client
 def central(client: AlgorithmClient, **kwargs: Any) -> dict[str, Any]:
     """vantage6 entry point wrapping :func:`run_central` with the injected client."""
@@ -415,3 +571,16 @@ def evaluate(state_dict: str, **kwargs: Any) -> dict[str, Any]:
     settings = NodeSettings()
     frame = _read_manifest(settings)
     return run_evaluate(frame, state_dict, features_dir=str(settings.features_dir), **kwargs)
+
+
+@algorithm_client
+def predict(client: AlgorithmClient, state_dict: str, **kwargs: Any) -> dict[str, Any]:
+    """vantage6 entry point wrapping :func:`run_predict` with the injected client."""
+    return run_predict(client, state_dict, **kwargs)
+
+
+def predict_partial(state_dict: str, **kwargs: Any) -> dict[str, Any]:
+    """vantage6 entry point wrapping :func:`run_predict_partial` with the node's folder database."""
+    settings = NodeSettings()
+    frame = _read_manifest(settings)
+    return run_predict_partial(frame, state_dict, features_dir=str(settings.features_dir), **kwargs)

@@ -6,7 +6,7 @@ import h5py
 import pandas as pd
 import pytest
 
-from v6_aaimcoc import DEFAULT_LABEL_MAP, evaluate, partial
+from v6_aaimcoc import DEFAULT_LABEL_MAP, evaluate, partial, predict_partial
 from v6_aaimcoc.config import NodeSettings
 from v6_aaimcoc.model import ClamSB
 from v6_aaimcoc.serialize import state_dict_to_str
@@ -44,6 +44,8 @@ def test_partial_and_evaluate_read_the_folder(
     metrics = evaluate(_state(folder), site="alpha", min_val_slides=1)
     assert metrics["n_slides"] == len(frame)
     assert metrics["val"] is not None
+    predictions = predict_partial(_state(folder), site="alpha")
+    assert len(predictions["slides"]) == len(frame)
 
 
 def test_missing_labels_file_names_the_folder(

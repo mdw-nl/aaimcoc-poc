@@ -1,4 +1,4 @@
-"""Three federated rounds on synthetic sites: weights go out, come back averaged, and learn."""
+"""Three federated rounds on synthetic sites, then inference with the trained weights."""
 
 import math
 
@@ -84,3 +84,31 @@ def test_fedavg_roundtrip(federation, harness_config: harness.HarnessConfig) -> 
     for site, metrics in final.items():
         assert metrics is not None, f"{site}: no validation metrics returned"
         assert metrics["auc"] is not None and metrics["auc"] >= MIN_FINAL_AUC, (site, metrics)
+
+    predict_task = client.task.create(
+        collaboration=collaboration["id"],
+        organizations=[initiating],
+        name="aaimcoc integration inference",
+        description="predict every synthetic slide with the trained head",
+        image=harness_config.image,
+        input_={
+            "method": "predict",
+            "kwargs": {
+                "state_dict": result["state_dict"],
+                "min_labelled": 1,
+                "organizations": list(ORGS),
+            },
+        },
+        databases=[{"label": "aaimcoc"}],
+    )
+    status = harness.wait_for_task(client, predict_task["id"], TASK_DEADLINE_S)
+    assert status == "completed", f"predict task ended with status {status!r}"
+    predictions = harness.decode_results(client, predict_task["id"])[0]
+    assert "error" not in predictions, predictions.get("error")
+    assert predictions["embed_dim"] == 1536
+    assert [site["site"] for site in predictions["sites"]] == sorted(ORGS)
+    for site in predictions["sites"]:
+        assert site["n_slides"] == site["n_labelled"] > 0
+        assert len(site["slides"]) == site["n_slides"]
+        assert {row["predicted_label"] for row in site["slides"]} <= {"HRP", "HRD"}
+        assert site["metrics"]["auc"] is not None and site["metrics"]["auc"] >= MIN_FINAL_AUC

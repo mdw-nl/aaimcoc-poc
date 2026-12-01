@@ -6,7 +6,7 @@ from typing import Any
 import pandas as pd
 import pytest
 
-from v6_aaimcoc import run_central, run_evaluate, run_partial
+from v6_aaimcoc import run_central, run_evaluate, run_partial, run_predict, run_predict_partial
 from v6_aaimcoc.model import ClamSB
 from v6_aaimcoc.serialize import state_dict_from_str, state_dict_to_str
 
@@ -20,8 +20,12 @@ class FakeTaskApi:
         (org_id,) = organizations
         folder, frame = self.parent.sites[org_id]
         kwargs = {**input_["kwargs"], "features_dir": str(folder / "features")}
-        function = run_partial if input_["method"] == "partial" else run_evaluate
-        self.parent.results[task_id] = [function(frame, **kwargs)]
+        functions = {
+            "partial": run_partial,
+            "evaluate": run_evaluate,
+            "predict_partial": run_predict_partial,
+        }
+        self.parent.results[task_id] = [functions[input_["method"]](frame, **kwargs)]
         return {"id": task_id}
 
 
@@ -94,3 +98,48 @@ def test_partial_hides_small_validation_sets(site) -> None:
     )
     assert result["val_before"] is None
     assert result["n_train"] > 0 and result["site"] == "alpha"
+
+
+def test_predict_returns_one_row_per_slide(two_sites) -> None:
+    client = FakeClient(two_sites)
+    state = state_dict_to_str(ClamSB(embed_dim=24).state_dict())
+    result = run_predict(client, state, min_labelled=1)
+    assert result["embed_dim"] == 24
+    assert [site["site"] for site in result["sites"]] == ["alpha", "beta"]
+    for name, site in zip(("alpha", "beta"), result["sites"], strict=True):
+        _, frame = two_sites[name]
+        assert site["n_slides"] == site["n_labelled"] == len(frame)
+        assert [row["slide_id"] for row in site["slides"]] == frame["slide_id"].tolist()
+        assert {row["predicted_label"] for row in site["slides"]} <= {"HRP", "HRD"}
+        assert all(abs(sum(row["probabilities"]) - 1.0) < 1e-5 for row in site["slides"])
+        assert site["metrics"]["n"] == len(frame)
+
+
+def test_predict_can_withhold_per_slide_output(two_sites) -> None:
+    client = FakeClient(two_sites)
+    state = state_dict_to_str(ClamSB(embed_dim=24).state_dict())
+    result = run_predict(client, state, return_slides=False, min_labelled=1)
+    assert all(site["slides"] is None for site in result["sites"])
+    assert all(site["metrics"] is not None for site in result["sites"])
+
+
+def test_predict_rejects_incomplete_state(two_sites) -> None:
+    client = FakeClient(two_sites)
+    state = ClamSB(embed_dim=24).state_dict()
+    del state["classifiers.bias"]
+    with pytest.raises(ValueError, match="missing keys"):
+        run_predict(client, state_dict_to_str(state))
+
+
+def test_predict_partial_threshold_and_unlabelled_slides(site) -> None:
+    folder, frame = site
+    unlabelled = frame.copy()
+    unlabelled.loc[unlabelled.index[:5], "label"] = ""
+    state = state_dict_to_str(ClamSB(embed_dim=24).state_dict())
+    result = run_predict_partial(
+        unlabelled, state, threshold=0.0, features_dir=str(folder / "features"), site="alpha"
+    )
+    assert result["n_slides"] == len(frame) and result["n_labelled"] == len(frame) - 5
+    assert all(row["predicted_label"] == "HRD" for row in result["slides"])
+    assert [row["label"] for row in result["slides"][:5]] == [None] * 5
+    assert result["metrics"]["n"] == len(frame) - 5

@@ -19,7 +19,7 @@ slides + labels  --(pipeline: extract, assemble)-->  node folder  --(vantage6 no
 | --- | --- |
 | `pipeline/` | `aaimcoc-pipeline` CLI: `prepare` (the encoder image's entry point), `doctor`, `extract` (runs TRIDENT), `assemble` (features + labels to node folders), `synth` (synthetic node folders), `validate` |
 | `encoder/` | Docker image for sites (TRIDENT + pipeline, Python 3.12), wrappers `run-encoder.sh` / `run-encoder.cmd`, site README |
-| `algorithm/` | `v6_aaimcoc` package and Dockerfile: `central`, `partial`, `evaluate` for vantage6 4.14 |
+| `algorithm/` | `v6_aaimcoc` package and Dockerfile: `central`, `partial`, `evaluate`, `predict`, `predict_partial` for vantage6 4.14 |
 | `tests/integration/` | end-to-end test on the `v6-infrastructure-sh` harness (server + one node per site) |
 | `scripts/run_study.py` | submit a training run to a running harness and save the weights |
 | `scripts/setup_trident_env.sh` | build the Python 3.12 virtualenv TRIDENT runs in for local development |
@@ -108,6 +108,19 @@ reference CLAM implementation) and `organizations`. Each round, every site evalu
 incoming global weights on its held-out cases, trains, and returns updated weights with slide
 counts and aggregate metrics; sites with fewer than `min_val_slides` validation slides return no
 validation metrics. Nothing per slide leaves a node.
+
+The task input's `method` is the switch between training and inference. `predict` takes
+`state_dict` (same encoding), `label_map`, `organizations`, an optional `threshold` on the
+probability of class 1, `return_slides` and `min_labelled`; it sends the weights to every site
+and returns, per site, aggregate metrics over the labelled slides and one row per slide with the
+class probabilities and the predicted label. Slides without a label in `labels.csv` are
+predicted too. A site that may not share per-slide output passes `return_slides=false` and
+returns the aggregate only. From the host:
+
+```bash
+uv run python scripts/run_study.py --mode predict --weights data/aaimcoc_trained_weights.pt \
+    --orgs site-a site-b --out data/aaimcoc_predictions.csv   # plus the server flags above
+```
 
 ## Licensing notes
 

@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 import torch
 
-from v6_aaimcoc.data import check_feature_files, manifest_from_frame, split_cases
+from v6_aaimcoc.data import check_feature_files, manifest_from_frame, sampling_weights, split_cases
 from v6_aaimcoc.model import ClamSB
 from v6_aaimcoc.train import binary_auc, evaluate, train_epoch
 
@@ -18,6 +18,21 @@ def test_manifest_rejects_unknown_label(site: tuple[Path, pd.DataFrame]) -> None
     bad.loc[0, "label"] = "maybe"
     with pytest.raises(ValueError, match="unknown labels"):
         manifest_from_frame(bad, LABEL_MAP, folder / "features")
+
+
+def test_manifest_without_label_column_is_allowed_for_prediction(
+    site: tuple[Path, pd.DataFrame],
+) -> None:
+    folder, frame = site
+    label_map = {"HRP": 0, "HRD": 1}
+    with pytest.raises(ValueError, match="missing columns"):
+        manifest_from_frame(frame.drop(columns=["label"]), label_map, folder / "features")
+    slides = manifest_from_frame(
+        frame.drop(columns=["label"]), label_map, folder / "features", require_labels=False
+    )
+    assert len(slides) == len(frame) and all(slide.label is None for slide in slides)
+    with pytest.raises(ValueError, match="has no label"):
+        sampling_weights(slides, 2)
 
 
 def test_manifest_reports_missing_files(site: tuple[Path, pd.DataFrame]) -> None:

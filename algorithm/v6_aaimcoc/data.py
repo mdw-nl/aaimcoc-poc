@@ -1,10 +1,11 @@
-"""Load a node's labelled slides from the manifest and the feature folder.
+"""Load a node's slides from the manifest and the feature folder.
 
 The manifest is ``labels.csv`` (``case_id, slide_id, label``) in the node's ``aaimcoc`` folder
 database, read into a DataFrame by the entry points. Feature matrices live next to it as
-``features/<slide_id>.h5`` files in the TRIDENT layout. Everything here validates loudly: a
-missing file, an unknown label or a feature width that does not match the model stops the task
-with a message that names the problem.
+``features/<slide_id>.h5`` files in the TRIDENT layout. Training and evaluation need a label on
+every row; prediction accepts rows without one, or a manifest without the column. Everything
+here validates loudly: a missing file, an unknown label or a feature width that does not match
+the model stops the task with a message that names the problem.
 """
 
 from dataclasses import dataclass
@@ -16,17 +17,18 @@ import pandas as pd
 import torch
 
 REQUIRED_COLUMNS = ("case_id", "slide_id", "label")
+IDENTITY_COLUMNS = ("case_id", "slide_id")
 FEATURES_KEY = "features"
 ENCODER_ATTR = "encoder"
 
 
 @dataclass(frozen=True)
 class Slide:
-    """One labelled slide on this node."""
+    """One slide on this node; ``label`` is ``None`` only for prediction without ground truth."""
 
     slide_id: str
     case_id: str
-    label: int
+    label: int | None
     path: Path
 
 
@@ -40,27 +42,44 @@ class FeatureCheck:
 
 
 def manifest_from_frame(
-    frame: pd.DataFrame, label_map: dict[str, int], features_dir: Path
+    frame: pd.DataFrame,
+    label_map: dict[str, int],
+    features_dir: Path,
+    require_labels: bool = True,
 ) -> list[Slide]:
     """Turn the manifest DataFrame into slides with resolved feature paths.
 
+    Args:
+        frame: the manifest, every column as text.
+        label_map: label string to class index.
+        features_dir: folder of ``<slide_id>.h5`` files.
+        require_labels: when ``False`` the ``label`` column may be absent or empty; such slides
+            get ``label=None`` and can only be predicted, not trained or scored.
+
     Raises:
-        ValueError: on missing columns, unknown labels or missing feature files.
+        ValueError: on missing columns, unknown labels, missing labels when required, duplicate
+            slide ids or missing feature files.
     """
-    missing_columns = [column for column in REQUIRED_COLUMNS if column not in frame.columns]
+    needed = REQUIRED_COLUMNS if require_labels else IDENTITY_COLUMNS
+    missing_columns = [column for column in needed if column not in frame.columns]
     if missing_columns:
         raise ValueError(
             f"manifest is missing columns {missing_columns}; available: {list(frame.columns)}"
         )
-    labels = frame["label"].astype(str).str.strip()
-    unknown = sorted(set(labels) - set(label_map))
+    if "label" in frame.columns:
+        labels = frame["label"].fillna("").astype(str).str.strip().tolist()
+    else:
+        labels = [""] * len(frame)
+    if require_labels and "" in labels:
+        raise ValueError(f"{labels.count('')} manifest rows have no label")
+    unknown = sorted(set(labels) - set(label_map) - {""})
     if unknown:
         raise ValueError(f"unknown labels {unknown}; label_map accepts {sorted(label_map)}")
     slides = [
         Slide(
             slide_id=str(row.slide_id).strip(),
             case_id=str(row.case_id).strip(),
-            label=label_map[label],
+            label=label_map[label] if label else None,
             path=features_dir / f"{str(row.slide_id).strip()}.h5",
         )
         for row, label in zip(frame.itertuples(index=False), labels, strict=True)
@@ -74,6 +93,22 @@ def manifest_from_frame(
             f"{absent[:10]}"
         )
     return slides
+
+
+def labelled(slides: list[Slide]) -> list[Slide]:
+    """The slides that carry a label."""
+    return [slide for slide in slides if slide.label is not None]
+
+
+def label_of(slide: Slide) -> int:
+    """The label of a slide that must have one.
+
+    Raises:
+        ValueError: when the slide has no label.
+    """
+    if slide.label is None:
+        raise ValueError(f"{slide.slide_id} has no label")
+    return slide.label
 
 
 def split_cases(slides: list[Slide], val_frac: float, seed: int) -> tuple[list[Slide], list[Slide]]:
@@ -136,7 +171,7 @@ def class_counts(slides: list[Slide], n_classes: int) -> list[int]:
     """Number of slides per class index."""
     counts = [0] * n_classes
     for slide in slides:
-        counts[slide.label] += 1
+        counts[label_of(slide)] += 1
     return counts
 
 
@@ -144,4 +179,4 @@ def sampling_weights(slides: list[Slide], n_classes: int) -> torch.Tensor:
     """Per-slide weights that balance classes: ``N / count(class)``."""
     counts = class_counts(slides, n_classes)
     total = len(slides)
-    return torch.tensor([total / counts[slide.label] for slide in slides], dtype=torch.float64)
+    return torch.tensor([total / counts[label_of(slide)] for slide in slides], dtype=torch.float64)

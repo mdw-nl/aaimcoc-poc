@@ -1,4 +1,8 @@
-"""Submit a federated training run and save the trained weights.
+"""Submit a federated training run and save the trained weights, or predict with fixed weights.
+
+``--mode train`` (the default) runs federated averaging and writes the weights; ``--mode predict
+--weights file.pt`` sends those weights to the sites and writes one CSV row per slide with the
+probability of the positive class and the predicted label.
 
 Against the local harness (``./infra.sh up`` with an aaimcoc node profile, or the integration
 test left running with ``KEEP_ENV=1``) the defaults from ``tests/infra/config.env`` apply::
@@ -20,12 +24,14 @@ that organisation needs a running node with an ``aaimcoc`` folder database. Pass
 
 import argparse
 import base64
+import csv
 import getpass
 import gzip
 import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from vantage6.client import Client
 from vantage6.common.encryption import RSACryptor
@@ -62,6 +68,21 @@ def parse_args() -> argparse.Namespace:
         "--ignore-offline", action="store_true", help="submit even if a site's node is offline"
     )
     study = parser.add_argument_group("study")
+    study.add_argument(
+        "--mode",
+        choices=("train", "predict"),
+        default="train",
+        help="train: federated averaging (method central); predict: fixed weights (method predict)",
+    )
+    study.add_argument(
+        "--weights", type=Path, default=None, help="predict: the torch state dict (.pt) to apply"
+    )
+    study.add_argument(
+        "--threshold",
+        type=float,
+        default=None,
+        help="predict: call a slide positive at or above this probability (default: argmax)",
+    )
     study.add_argument("--orgs", nargs="+", default=["alpha", "beta"], help="sites, by name")
     study.add_argument("--aggregator", default=None, help="organisation that runs central")
     study.add_argument("--rounds", type=int, default=3)
@@ -77,9 +98,23 @@ def parse_args() -> argparse.Namespace:
     study.add_argument(
         "--initial-weights", type=Path, default=None, help="a torch state dict (.pt) to start from"
     )
-    study.add_argument("--out", type=Path, default=Path("data/aaimcoc_trained_weights.pt"))
+    study.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="train: weights file (default data/aaimcoc_trained_weights.pt); "
+        "predict: CSV of predictions (default data/aaimcoc_predictions.csv)",
+    )
     study.add_argument("--deadline", type=int, default=3600, help="seconds to wait")
     args = parser.parse_args()
+    if args.mode == "predict" and args.weights is None:
+        parser.error("--mode predict needs --weights")
+    if args.out is None:
+        args.out = Path(
+            "data/aaimcoc_predictions.csv"
+            if args.mode == "predict"
+            else "data/aaimcoc_trained_weights.pt"
+        )
     if args.port is None:
         if args.server == defaults.server_url:
             args.port = defaults.server_port
@@ -179,8 +214,65 @@ def print_run_logs(client: Client, task_id: int, tail: int = 60) -> None:
             print("(no log returned; see the node's own log on its host)")
 
 
+def encode_weights(path: Path) -> str:
+    """Serialise a torch state dict file the way the algorithm expects it."""
+    return base64.b64encode(gzip.compress(path.read_bytes())).decode("ascii")
+
+
+def task_input(args: argparse.Namespace) -> tuple[str, dict[str, Any], str]:
+    """The method, its kwargs and a task name for the chosen mode."""
+    label_map = parse_label_map(args.label_map)
+    if args.mode == "predict":
+        kwargs: dict[str, Any] = {
+            "state_dict": encode_weights(args.weights),
+            "label_map": label_map,
+            "organizations": args.orgs,
+        }
+        if args.threshold is not None:
+            kwargs["threshold"] = args.threshold
+        return "predict", kwargs, "aaimcoc inference"
+    kwargs = {
+        "n_rounds": args.rounds,
+        "local_epochs": args.local_epochs,
+        "embed_dim": args.embed_dim,
+        "label_map": label_map,
+        "organizations": args.orgs,
+    }
+    if args.initial_weights:
+        kwargs["initial_state_dict"] = encode_weights(args.initial_weights)
+    return "central", kwargs, "aaimcoc federated training"
+
+
+def write_predictions(result: dict[str, Any], out: Path) -> int:
+    """Write one CSV row per predicted slide across sites; return the number of rows."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    positive = next(
+        (label for label, index in result["label_map"].items() if index == 1), "positive"
+    )
+    columns = ["site", "case_id", "slide_id", f"p_{positive}", "predicted_label", "label"]
+    rows = 0
+    with out.open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(columns)
+        for site in result["sites"]:
+            print(f"{site['site']}: {site['n_slides']} slides, metrics={site['metrics']}")
+            for row in site["slides"] or []:
+                writer.writerow(
+                    [
+                        site["site"],
+                        row["case_id"],
+                        row["slide_id"],
+                        f"{row['probabilities'][1]:.4f}",
+                        row["predicted_label"],
+                        row["label"] if row["label"] is not None else "",
+                    ]
+                )
+                rows += 1
+    return rows
+
+
 def main() -> int:
-    """Create the central task, wait, print metrics and write the weights."""
+    """Create the task for the chosen mode, wait, print metrics and write the output file."""
     args = parse_args()
     client = connect(args)
     aggregator = args.aggregator or args.orgs[0]
@@ -206,25 +298,14 @@ def main() -> int:
             "Pass --ignore-offline to submit anyway."
         )
 
-    kwargs = {
-        "n_rounds": args.rounds,
-        "local_epochs": args.local_epochs,
-        "embed_dim": args.embed_dim,
-        "label_map": parse_label_map(args.label_map),
-        "organizations": args.orgs,
-    }
-    if args.initial_weights:
-        kwargs["initial_state_dict"] = base64.b64encode(
-            gzip.compress(args.initial_weights.read_bytes())
-        ).decode("ascii")
-
+    method, kwargs, task_name = task_input(args)
     task = client.task.create(
         collaboration=collaborations[args.collaboration],
         organizations=[organizations[aggregator]],
-        name="aaimcoc federated training",
-        description=f"{args.rounds} rounds on {args.orgs}, aggregated at {aggregator}",
+        name=task_name,
+        description=f"{method} on {args.orgs}, driven from {aggregator}",
         image=args.image,
-        input_={"method": "central", "kwargs": kwargs},
+        input_={"method": method, "kwargs": kwargs},
         databases=[{"label": "aaimcoc"}],
     )
     print(f"task {task['id']} created; waiting up to {args.deadline}s")
@@ -238,6 +319,11 @@ def main() -> int:
     if not isinstance(result, dict) or "error" in (result or {}):
         print(json.dumps(result, indent=2))
         return 1
+
+    if args.mode == "predict":
+        rows = write_predictions(result, args.out)
+        print(f"{rows} predictions written to {args.out}")
+        return 0
 
     for round_record in result["rounds"]:
         for site in round_record["sites"]:

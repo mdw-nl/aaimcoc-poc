@@ -6,7 +6,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from v6_aaimcoc.data import Slide, load_features, sampling_weights
+from v6_aaimcoc.data import Slide, label_of, load_features, sampling_weights
 from v6_aaimcoc.model import ClamSB
 
 
@@ -60,7 +60,7 @@ def train_epoch(
     for index in order.tolist():
         slide = slides[index]
         features = load_features(slide.path)
-        label = torch.tensor(slide.label, dtype=torch.long)
+        label = torch.tensor(label_of(slide), dtype=torch.long)
         optimizer.zero_grad()
         logits, _, instance_loss = model(features, label)
         bag_loss = F.cross_entropy(logits, label.view(1))
@@ -82,14 +82,15 @@ def evaluate(model: ClamSB, slides: list[Slide]) -> Metrics:
     correct = 0
     with torch.no_grad():
         for slide in slides:
+            truth = label_of(slide)
             features = load_features(slide.path)
             logits, _, _ = model(features)
-            label = torch.tensor([slide.label], dtype=torch.long)
+            label = torch.tensor([truth], dtype=torch.long)
             total_loss += float(F.cross_entropy(logits, label).item())
             probabilities = F.softmax(logits, dim=1)[0]
             scores.append(float(probabilities[1].item()) if model.n_classes == 2 else 0.0)
-            labels.append(slide.label)
-            correct += int(int(torch.argmax(probabilities).item()) == slide.label)
+            labels.append(truth)
+            correct += int(int(torch.argmax(probabilities).item()) == truth)
     auc = binary_auc(np.asarray(scores), np.asarray(labels)) if model.n_classes == 2 else None
     return Metrics(
         n=len(slides),
@@ -97,3 +98,14 @@ def evaluate(model: ClamSB, slides: list[Slide]) -> Metrics:
         accuracy=correct / len(slides),
         auc=auc,
     )
+
+
+def predict_probabilities(model: ClamSB, slides: list[Slide]) -> list[list[float]]:
+    """Class probabilities per slide, in manifest order, without touching the labels."""
+    model.eval()
+    rows: list[list[float]] = []
+    with torch.no_grad():
+        for slide in slides:
+            logits, _, _ = model(load_features(slide.path))
+            rows.append([float(x) for x in F.softmax(logits, dim=1)[0].tolist()])
+    return rows
