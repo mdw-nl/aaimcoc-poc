@@ -216,6 +216,17 @@ def run_command(
 Runner = Callable[[ExtractConfig], int]
 
 
+def trident_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """Environment for the TRIDENT subprocess: the caller's, with library deprecation noise off.
+
+    TRIDENT's Otsu segmenter triggers one scikit-image ``FutureWarning`` per tissue region,
+    which floods a site's console. ``PYTHONWARNINGS`` is left alone when already set.
+    """
+    env = dict(os.environ if base is None else base)
+    env.setdefault("PYTHONWARNINGS", "ignore::FutureWarning")
+    return env
+
+
 def run(
     config: ExtractConfig,
     settings: TridentSettings | None = None,
@@ -237,7 +248,7 @@ def run(
     tasks = ["coords", "feat"] if copied or config.reuse_contours_from else [config.task]
     for task in tasks:
         command = build_command(replace(config, task=task), settings)
-        code = run_command(command, log_path=log_path, cancel=cancel)
+        code = run_command(command, log_path=log_path, cancel=cancel, env=trident_env())
         if code != 0:
             return code
     return 0

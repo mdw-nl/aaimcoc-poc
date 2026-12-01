@@ -87,3 +87,9 @@ def test_run_stops_at_first_failure(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(extract, "run_command", lambda *a, **k: 7)
     config = ExtractConfig(wsi_dir=tmp_path, job_dir=tmp_path / "job")
     assert extract.run(config, TridentSettings(trident_dir=trident_dir, trident_python=python)) == 7
+
+
+def test_trident_env_silences_future_warnings_unless_set() -> None:
+    assert extract.trident_env({})["PYTHONWARNINGS"] == "ignore::FutureWarning"
+    kept = extract.trident_env({"PYTHONWARNINGS": "error"})
+    assert kept["PYTHONWARNINGS"] == "error"
