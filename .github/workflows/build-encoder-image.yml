@@ -2,7 +2,7 @@ name: Build and publish encoder image
 
 # Builds encoder/Dockerfile in both variants (cpu, cu128) on every pull request as a smoke
 # check and pushes them to GHCR only from main or from a version tag. The cpu variant is loaded
-# and exercised with `doctor` and the tiny-slide smoke test. The job summary prints the digest
+# and exercised with `doctor` and the tiny-slide smoke test before it is pushed. The job summary prints the digest
 # per variant: the cuda digest is pinned in v6-node-setup (projects/aaimcoc/project.yaml,
 # tools[].image) and in encoder/run-encoder.{sh,cmd}; see docs/adr/0002-encoder-image-base.md.
 
@@ -108,8 +108,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Build (and push from main or a version tag)
-        id: build
+      - name: Build the cpu image for the smoke test
+        if: matrix.variant == 'cpu'
+        # Loaded into the daemon without attestations: with provenance or SBOM on, the output is
+        # an OCI index and `--load` fails ("docker exporter does not currently support exporting
+        # manifest lists"). The push step below rebuilds from the same builder cache.
         # https://github.com/docker/build-push-action/releases/tag/v7.1.0
         uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f
         with:
@@ -118,13 +121,12 @@ jobs:
           platforms: linux/amd64
           build-args: |
             VARIANT=${{ matrix.variant }}
-          push: ${{ steps.meta.outputs.publish == 'true' }}
-          load: ${{ matrix.variant == 'cpu' }}
+          push: false
+          load: true
           tags: ${{ steps.meta.outputs.tags }}
-          provenance: ${{ steps.meta.outputs.publish == 'true' && 'mode=max' || 'false' }}
-          sbom: ${{ steps.meta.outputs.publish == 'true' }}
+          provenance: false
+          sbom: false
           cache-from: type=registry,ref=${{ env.IMAGE }}:${{ matrix.prefix }}-buildcache
-          cache-to: ${{ steps.meta.outputs.publish == 'true' && format('type=registry,ref={0}:{1}-buildcache,mode=max', env.IMAGE, matrix.prefix) || '' }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -139,6 +141,27 @@ jobs:
           image="${TAGS%%,*}"
           docker run --rm "$image" doctor
           encoder/tests/test_image_smoke.sh "$image"
+
+      - name: Build (and push from main or a version tag)
+        id: build
+        if: matrix.variant != 'cpu' || steps.meta.outputs.publish == 'true'
+        # https://github.com/docker/build-push-action/releases/tag/v7.1.0
+        uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f
+        with:
+          context: .
+          file: encoder/Dockerfile
+          platforms: linux/amd64
+          build-args: |
+            VARIANT=${{ matrix.variant }}
+          push: ${{ steps.meta.outputs.publish == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          provenance: ${{ steps.meta.outputs.publish == 'true' && 'mode=max' || 'false' }}
+          sbom: ${{ steps.meta.outputs.publish == 'true' }}
+          cache-from: type=registry,ref=${{ env.IMAGE }}:${{ matrix.prefix }}-buildcache
+          cache-to: ${{ steps.meta.outputs.publish == 'true' && format('type=registry,ref={0}:{1}-buildcache,mode=max', env.IMAGE, matrix.prefix) || '' }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
 
       - name: Report the published digest
         if: steps.meta.outputs.publish == 'true'
