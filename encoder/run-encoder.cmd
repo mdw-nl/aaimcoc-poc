@@ -11,7 +11,7 @@ rem
 rem Answers can be given up front through the environment: AAIMCOC_SLIDES, AAIMCOC_LABELS,
 rem AAIMCOC_OUT, AAIMCOC_NODE, AAIMCOC_CASE_COL, AAIMCOC_SLIDE_COL, AAIMCOC_LABEL_COL, HF_TOKEN.
 
-if not defined AAIMCOC_ENCODER_IMAGE set "AAIMCOC_ENCODER_IMAGE=ghcr.io/mdw-nl/aaimcoc/aaimcoc-encoder@sha256:ENCODER_CUDA_DIGEST"
+if not defined AAIMCOC_ENCODER_IMAGE set "AAIMCOC_ENCODER_IMAGE=ghcr.io/mdw-nl/aaimcoc-poc/aaimcoc-encoder@sha256:ENCODER_CUDA_DIGEST"
 
 set "USE_GPU=1"
 if /I "%~1"=="--no-gpu" set "USE_GPU=0"

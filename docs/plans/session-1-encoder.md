@@ -217,7 +217,7 @@ Implemented in this repo; see `docs/adr/0001-single-folder-node-database.md` and
 ### Images
 
 Workflow `.github/workflows/build-encoder-image.yml` publishes
-`ghcr.io/mdw-nl/aaimcoc/aaimcoc-encoder` with tags `cuda-sha-<12>`, `cpu-sha-<12>`,
+`ghcr.io/mdw-nl/aaimcoc-poc/aaimcoc-encoder` with tags `cuda-sha-<12>`, `cpu-sha-<12>`,
 `cuda-latest`, `cpu-latest` and `cuda-<semver>` / `cpu-<semver>`; the job summary prints both
 digests. Until the first publish the wrappers carry the placeholder `ENCODER_CUDA_DIGEST`.
 
