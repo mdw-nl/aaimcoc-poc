@@ -219,10 +219,10 @@ Implemented in this repo; see `docs/adr/0001-single-folder-node-database.md` and
 Workflow `.github/workflows/build-encoder-image.yml` publishes
 `ghcr.io/mdw-nl/aaimcoc-poc/aaimcoc-encoder` with tags `cuda-sha-<12>`, `cpu-sha-<12>`,
 `cuda-latest`, `cpu-latest` and `cuda-<semver>` / `cpu-<semver>`; the job summary prints both
-digests. Until the first publish the wrappers carry the placeholder `ENCODER_CUDA_DIGEST`.
+digests. The wrappers carry the cuda digest.
 
-- cuda digest: _pending first CI run_
-- cpu digest: _pending first CI run_
+- cuda digest: `ghcr.io/mdw-nl/aaimcoc-poc/aaimcoc-encoder@sha256:2ba429024b69ad0f475453e7d51c126d8a2b25480631c4d1a0a114e36afb6f3c` (build 004ce9e, 2026-12-01)
+- cpu digest: `ghcr.io/mdw-nl/aaimcoc-poc/aaimcoc-encoder@sha256:70e7cd4312c5208330a8130bf59faa620de58687d77a486af0cd93238c29231f` (build 004ce9e, 2026-12-01)
 
 Local builds: `docker build --build-arg VARIANT=cpu -f encoder/Dockerfile -t aaimcoc-encoder:cpu .`
 (4.7 GB). The cu128 variant has not been built yet anywhere; CI will.

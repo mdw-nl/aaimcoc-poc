@@ -11,7 +11,7 @@
 # Any AAIMCOC_PREPARE_* variable is passed through to the tool as well.
 set -euo pipefail
 
-IMAGE="${AAIMCOC_ENCODER_IMAGE:-ghcr.io/mdw-nl/aaimcoc-poc/aaimcoc-encoder@sha256:ENCODER_CUDA_DIGEST}"
+IMAGE="${AAIMCOC_ENCODER_IMAGE:-ghcr.io/mdw-nl/aaimcoc-poc/aaimcoc-encoder@sha256:2ba429024b69ad0f475453e7d51c126d8a2b25480631c4d1a0a114e36afb6f3c}"
 
 use_gpu=1
 for arg in "$@"; do
